@@ -1,0 +1,161 @@
+---
+title: "Functions and Iteration"
+subtitle: "lab hw 6"
+date: today
+format: pdf
+execute:
+  echo: true
+  eval: true
+  warning: false
+  error: false
+  cache: true
+  tidy: true
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+## Assignment: Labor Action Tracker Code Review and Optimization
+
+1.  Create at least one function that eliminates repetitive code from
+    your team's LAT analysis
+2.  Use iteration if applicable (and it very often will be) to apply
+    your function across multiple scenarios
+3.  Include error handling where appropriate (consider using possibly()
+    if some iterations might fail)
+4.  Document your function with clear comments explaining parameters and
+    return values
+5.  Test your function with simulated data or real LAT data (ideally
+    both) to show it works
+
+#### Load Required Libraries and Data
+
+```{r}
+# Essential libraries
+library(tidyverse)
+library(scales)
+library(here)
+
+# Load the data from group processed LAT data
+locations_long <- readRDS(
+  here("data", "processed", "locations_long.rds")
+)
+```
+
+```{r}
+#load the dataset from my team member
+sdi_data <- read_csv( here("data", "raw", "rgcsdi-2015-2019-zcta.csv"))
+
+#characterize join key
+sdi_data <- sdi_data %>%
+  mutate(ZCTA5_FIPS = as.character(ZCTA5_FIPS))
+
+#join the new variable
+locations_long <- locations_long %>%
+  left_join(sdi_data, 
+            by = c("zip_code.x" = "ZCTA5_FIPS"))
+
+# Save processed data
+# Using .rds format to preserve data types 
+saveRDS(locations_long,
+  here("data", "processed", "locations_long.rds"))
+
+```
+
+#### Function and Iteration
+
+***Function: Check variable coverage by state***
+
+This function summarizes match rates for one or more variables by state,
+showing coverage and missing data in a table.
+
+***Parameters:***
+
+`data`: A dataset containing 'state.x' and target variables we want to
+focus on.
+
+`var_cols`: The variable to check.
+
+`return`: A named list of tibbles with coverage summaries for each
+variable.
+
+```{r}
+check_state_match <- function(data, var_col = "total_AGI") {
+  # Error handling
+  if (!"state.x" %in% names(data)) {
+    stop("Error: column 'state.x' not found in data.")
+  }
+  if (!var_col %in% names(data)) {
+    stop(paste("Error: column", agi_col, "not found in data."))
+  }
+  
+  # Identify matched / unmatched rows
+  matched_rows <- data %>% dplyr::filter(!is.na(.data[[var_col]]))
+  unmatched_rows <- data %>% dplyr::filter(is.na(.data[[var_col]]))
+  
+  # Print summary
+  cat("---- Match Summary ----\n")
+  cat("Total rows:", nrow(data), "\n")
+  cat("Matched rows:", nrow(matched_rows), "\n")
+  cat("Unmatched rows:", nrow(unmatched_rows), "\n")
+  cat("Match rate:", round(nrow(matched_rows)/nrow(data)*100, 2), "%\n\n")
+  
+  # Coverage by state
+  coverage_by_state <- data %>%
+    dplyr::mutate(matched = if_else(!is.na(.data[[var_col]]), 1, 0)) %>%
+    dplyr::group_by(state.x) %>%
+    dplyr::summarise(
+      total = dplyr::n(),
+      matched = sum(matched),
+      coverage_rate = round(100 * matched / total, 2)
+    ) %>%
+    dplyr::arrange(desc(coverage_rate))
+  
+  return(coverage_by_state)
+}
+  
+#Test with new variable "SDI_score"
+coverage_result_SDI <- check_state_match(locations_long, var_col = "SDI_score")
+
+# View result
+coverage_result_SDI
+
+```
+
+#### original repetitive code
+
+```{r}
+# Check how many rows got matched AGI data
+matched_rows <- locations_long %>% filter(!is.na(total_AGI))
+unmatched_rows <- locations_long %>% filter(is.na(total_AGI))
+
+# Print summary
+cat("Total rows:", nrow(locations_long), "\n")
+cat("Matched rows:", nrow(matched_rows), "\n")
+cat("Unmatched rows:", nrow(unmatched_rows), "\n")
+cat("Match rate:", round(nrow(matched_rows)/nrow(locations_long)*100, 2), "%\n")
+
+# Calculate coverage rate by state (if available)
+coverage_by_state <- locations_long %>%
+  mutate(matched = if_else(!is.na(total_AGI), 1, 0)) %>%
+  group_by(state.x) %>%
+  summarise(
+    total = n(),
+    matched = sum(matched),
+    coverage_rate = round(100 * matched / total, 2)
+  ) %>%
+  arrange(desc(coverage_rate))
+
+coverage_by_state
+```
+
+### Explanation
+
+This function replaces the repetitive code on generalizing our state
+coverage check across multiple variables. Using this function improves
+workflow efficiency. It allows us to do coverage check on all the
+variables we are interested efficiently, which save us a lot of time on
+choose reliable variables for our analysis. This function also includes
+error handling so that missing columns will not break the entire
+process. The team can now evaluate coverage for any variable in one
+clean step.

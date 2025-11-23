@@ -1,0 +1,120 @@
+---
+title: "hw lab 2"
+date: today
+format: pdf
+editor: visual
+execute:
+  echo: false
+  eval: true
+  warning: false
+  error: false
+  cache: true
+  tidy: true
+---
+
+## Lab 2 Assignment
+
+### Part 1: Univariate Visualization
+
+```{r}
+# Essential libraries for data visualization and manipulation
+library(tidyverse)    # Includes ggplot2, dplyr, and other useful packages
+library(poliscidata)  # Contains political science datasets
+setwd("C:/Users/jasmi/Desktop/GPS 2025 fall/big data/lab week 2")
+
+# Box plots 
+ggplot(data = world) +
+  aes(y = literacy) +  # Note: y aesthetic for vertical box plot
+  geom_boxplot(fill = "lightblue", alpha = 0.7) +
+  labs(
+    title = "Literacy Distribution (Box Plot)",
+    y = "Literacy Rate"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(),  # Remove x-axis text
+        axis.ticks.x = element_blank()) # Remove x-axis ticks
+```
+
+**Interpretation:**
+
+The box plot shows that the median global literacy rate is around 90%, with upper quartile close to 100% and the lower quartile around 70%. It indicates that literacy levels across countries are relatively high and clustered. Understanding the distribution helps policymakers identify region correctly and intervene more effectively.
+
+### Part 2: Bivariate Visualization
+
+```{r}
+# Creating a scatter plot to examine the relationship between wealth and literacy level
+p <- ggplot(world) +
+  aes(x = gdppcap08, y = literacy) +
+  geom_point(alpha = 0.6, size = 2, color = "steelblue") +
+  geom_smooth(method = "loess", se = FALSE, color = "darkred", size = 1.2) +
+  scale_x_continuous(
+    labels = scales::dollar_format(), # Format x-axis as currency
+    breaks = seq(0, 80000, 20000) # Custom break points 
+  ) +
+  scale_y_continuous(
+    breaks = seq(0, 100, 20),  
+    limits = c(0, 100)  
+  ) + 
+  labs(
+    title = "Wealth and Literacy Rate Across Nations",
+    subtitle = "Higher GDP per capita associated with higher literacy level", 
+    x = "GDP per Capita (USD)", 
+    y = "Literacy rate (%)",
+    caption = "Data: World Bank | Each point represents one country"
+  ) +
+  theme_classic() +  # Clean, publication-ready theme
+  theme(
+    plot.title = element_text(size = 16, face = "bold", margin = margin(b = 10)),
+    plot.subtitle = element_text(size = 12, color = "gray30", margin = margin(b = 15)),
+    axis.title = element_text(size = 11),
+    plot.caption = element_text(size = 9, color = "gray50", hjust = 0)
+  )
+
+
+p
+```
+
+**Interpretation:**\
+The scatter plot shows a positive relationship between GDP and literacy rate. But we can see most of the countries scattered at the right side of the plot. Literacy rate improves rapidly at lower GDP levels but the relationship flattens as GDP increases, suggesting diminishing returns to income growth. This plot help us to understand that GDP per capita will only positively related with literacy rate when a country has relatively low GDP.
+
+```{r}
+# Using log10 transformation for GDP per capita
+# Now relationship becomes more consistent 
+p +
+  geom_point(alpha = 0.6, color = "darkblue") +
+  geom_smooth(method = "lm", se = FALSE, color = "orange") +
+  scale_x_log10(labels = scales::dollar_format()) +
+  labs(
+    title = "Log Scale: Wealth and Logged Literacy Rate Across Nation",
+    subtitle = "Countries with higher GDP levels tend to have higher literacy rates",
+    x = "GDP per Capita (USD, log scale)"
+  )
+```
+
+To better understand the proportional change in this relationship, I used a logarithmic scale. In this scenario, proportional changes matter because absolute change will not be important on a high GDP level. We can understand from this plot that GDP has positive effect on the proportional change of the literacy level.
+
+```{r}
+# Adding population as the size of points
+# This creates a "bubble chart" - a scatter plot where point size represents a third variable
+
+p3 <- ggplot(world) +
+  aes(x = gdppcap08, y = literacy, size = dem_rank14) +
+  geom_point(alpha = 0.6, color = "steelblue") +
+  scale_size_continuous(
+    name = "Democracy rank",
+    range = c(1, 6),  # Control the range of point sizes
+    guide = "none"     # Remove the legend entirely - size is intuitive
+  ) +
+  labs(
+    title = "Wealth, Literacy, and Democracy Score",
+    subtitle = "Point size represents democracy score (lower = more democratic)",
+    x = "GDP per Capita (USD)",
+    y = "Literacy Rate (%)",
+    caption = "Source: World Bank data"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "right")
+p3
+```
+
+**Interpretation:** I add a democracy score as a third variable to see whether democratic countries tend to cluster among high-literacy and high-GDP regions. We can see on the upper middle area of the plot there are cluster of small circles, which shows the interconnection between education, economic prosperity, and democratic governance.

@@ -1,0 +1,248 @@
+---
+  title: "week 4 lab hw3"
+author: "Jasmine Qiang"
+date: today
+format: pdf
+execute:
+  echo: true
+eval: true
+warning: false
+error: false
+cache: true
+tidy: true
+editor: 
+  markdown: 
+  wrap: 72
+---
+
+## Setup and Data Loading
+
+```{r}
+# Essential libraries
+library(tidyverse)      # For data manipulation
+library(readxl)         # For reading Excel files
+library(here)          # For file path management
+library(janitor)       # For cleaning column names
+library(rsample)        # For data splitting - provides nice functions for train/test splits
+```
+
+## Part 1: Data Pipeline (5 points)
+
+-   Load the labor action data using proper project organization
+-   Clean and prepare features appropriately
+-   Create train/validation/test splits respecting time order
+-   Save processed data in a type-safe format
+-   Document all cleaning decisions
+
+##### Loading and Understanding the Labor Action Tracker Data
+
+```{r}
+# Load the raw data
+labor_raw <- read_excel(
+  here("data", "raw", "labor_action_tracker_data.xlsx")
+)
+
+# Take a first look
+glimpse(labor_raw)
+
+# Basic information about our dataset
+cat("Number of rows:", nrow(labor_raw), "\n")
+cat("Number of columns:", ncol(labor_raw), "\n")
+
+# Look at the first few rows
+head(labor_raw)
+
+# Check data types
+str(labor_raw)
+```
+
+##### Clean and prepare features appropriately
+
+```{r}
+# Look at column names first
+names(labor_raw)
+
+# Clean data
+labor_clean <- labor_raw %>%
+  janitor::clean_names() %>%
+  mutate(
+    # Convert into dates 
+    start_date = as.Date(start_date),
+    end_date = as.Date(end_date),
+    
+    # Create outcome variable (Strike vs Protest)
+    is_strike = ifelse(strike_or_protest == "Strike", 1, 0),
+    
+    # Convert numeric variables
+    bargaining_unit_size = as.numeric(bargaining_unit_size),
+    approximate_number_of_participants = as.numeric(approximate_number_of_participants),
+    duration_amount = as.numeric(duration_amount),
+    
+    # Clean up industry - take just the first industry listed
+    industry = str_split_i(industry, ";", 1),
+    
+    # Convert to factors
+    industry = as.factor(industry),
+    state = as.factor(state)
+  ) %>%
+  # Remove rows with missing outcome or key predictors
+  filter(!is.na(strike_or_protest))
+
+# Save processed data
+# Using .rds format to preserve data types 
+saveRDS(
+  labor_clean,
+  here("data", "processed", "labor_clean.rds")
+)
+
+```
+
+I removed missing `strike_or_protest` values to ensure the outcome variable is valid. I also kept only the first industry to simplify model input. And I converted all the critical variables to make sure they are in the right format.
+
+##### Create train/validation/test splits respecting time order
+
+##### Save processed data in a type-safe format
+
+```{r}
+#make year variable
+labor_clean <- labor_clean %>%
+  mutate(year = year(start_date))
+
+# Count observations per year
+yearly_counts <- labor_clean %>%
+  group_by(year) %>%
+  summarise(count = n()) %>%
+  arrange(year)
+
+print(yearly_counts)
+
+# Sort data by year
+labor_clean <- arrange(labor_clean, start_date)
+
+#split
+train_years <- 2021:2023      
+validation_years <- 2024  
+test_years <- 2025  
+
+# Split data for time-based validation
+  train_data <- filter(labor_clean, year %in% train_years)
+  validation_data <- filter(labor_clean, year %in% validation_years)
+  test_data <- filter(labor_clean, year %in% test_years)
+  
+# Save processed data
+# Using .rds format to preserve data types 
+saveRDS(train_data,
+  here("data", "processed", "train_data_w3.rds"))
+saveRDS(validation_data,
+  here("data", "processed", "validation_data_w3.rds"))
+saveRDS(test_data,
+  here("data", "processed", "test_data_w3.rds"))
+
+```
+
+## Part 2: Validation and Baseline Logistic Regression Model
+
+```{r}
+library(MLmetrics) 
+library(pROC)
+library(precrec)
+
+# Fit logistic regression model on grouped training data
+model <- glm(
+  is_strike ~ duration_amount + approximate_number_of_participants +
+              number_of_locations,
+  data = train_data,
+  family = binomial(link = "logit")
+)
+
+# Predict probabilities 
+train_preds <- predict(model, train_data, type = "response")
+valid_preds <- predict(model, validation_data, type = "response")
+range(valid_preds, na.rm = TRUE)
+
+# Remove any rows with missing predictions or labels
+val_eval <- validation_data %>%
+  mutate(pred = valid_preds) %>%
+  filter(!is.na(pred))  # remove rows where prediction failed
+
+# Log loss
+log_loss_val <- -mean(
+  val_eval$is_strike * log(val_eval$pred + 1e-15) +
+  (1 - val_eval$is_strike) * log(1 - val_eval$pred + 1e-15)
+)
+
+# AUC
+roc_obj <- pROC::roc(val_eval$is_strike, val_eval$pred, quiet = TRUE)
+auc_val <- pROC::auc(roc_obj)
+
+
+# Average precision
+library(PRROC)
+pr_curve <- pr.curve(
+  scores.class0 = val_eval$pred[val_eval$is_strike == 1],
+  scores.class1 = val_eval$pred[val_eval$is_strike == 0],
+  curve = TRUE
+)
+avg_precision_val <- pr_curve$auc.integral
+
+# Output all
+cat("Validation Set Metrics:\n")
+cat("Log Loss:          ", round(log_loss_val, 4), "\n")
+cat("AUC:               ", round(auc_val, 4), "\n")
+cat("Average Precision: ", round(avg_precision_val, 4), "\n")
+
+# Compute PR curve
+pr <- pr.curve(
+  scores.class0 = val_eval$pred[val_eval$is_strike == 1],
+  scores.class1 = val_eval$pred[val_eval$is_strike == 0],
+  curve = TRUE
+)
+
+# Plot
+plot(pr, main = "Precision-Recall Curve", col = "#d62728", lwd = 2)
+text(0.6, 0.4, paste("AP =", round(pr$auc.integral, 3)))
+
+
+roc_obj <- roc(val_eval$is_strike, val_eval$pred)
+plot(roc_obj, col = "#1f77b4", lwd = 2, main = "ROC Curve")
+text(0.6, 0.2, paste("AUC =", round(auc(roc_obj), 3)))
+
+
+```
+
+#### 1. Log Loss
+
+Log Loss evaluates how well the model’s predicted probabilities match the true numbers. It penalizes *confident but wrong* predictions more heavily. This model shows 0.55 on Log Loss and I think it is realtively low. It indicates that the model is successful on predicting the possibilities confidently and accurately in gerenral, but it still fails on some of the predictions.
+
+#### 2. AUC
+
+AUC evaluates how well the model distinguishes between strike and protest across all possible probability thresholds. The model shows 0.84 on AUC, which means when you select a random case, there is 0.84 posibility your model will give the positive one a higher predicted score .
+
+#### 3. Average Precision
+
+Average precision can evaluate how well the model’s predicted probabilities especially when you have a imbalanced dataset. An average precision of 0.91 means that the model maintains both high precision and high recall, which means the model is doing well on capturing the strikes.
+
+## Part 3: Analysis
+
+#### *Model performance interpretation*
+
+```         
+Validation Set Metrics: 
+Log Loss:           0.5476  
+AUC:                0.8442  
+Average Precision:  0.9131
+```
+
+These results indicate that the model estimaite the probability of strike and protest in a relatively high accuracy and maintains a good precision–recall balance.
+
+#### *Limitations*
+
+A time-based split is used in this model, and variables such as state or industry are not included. This may lead to biased results if some regions or sectors have a significant influence on the occurrence of strikes or protests. Additionally, in order to prevent data leakage, data of 2024 is used as the validation test. But if there is economic shock or big change in labor policy after 2024, the model will no longer be effective or accurate.
+
+#### *Potential improvements*
+
+Model performance could be improved by involving other critical variables like industry, state or economic indicators. Cross-validation strategies coule also be applied to improve the robustness of the model performance by using multiple train/test splits.
+
+#### *Policy implications of false positives vs. false negatives*
+
+Both false positives and false negatives can create serious policy challenges. A false positive means there is no strikes but the model predicts that there will be one. This could lead policymakers or governments to waste resources preparing for an event that will not happen. A false negative means that a strike actually occurs but the model predicts there won’t be one. This scenario is usually more dangerous, as the government and policymakers may not be prepared to respond to the strike and this may bring bigger disruptions to the society.

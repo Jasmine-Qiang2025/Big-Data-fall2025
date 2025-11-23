@@ -1,0 +1,43 @@
+---
+title: "lab hw1"
+format: pdf
+editor: visual
+---
+
+## 1. Create a vector and do something to it
+
+```{r}
+# Load necessary library
+library(tibble)
+library(tinytex)
+library(tidyverse)
+```
+
+```{r}
+#create vector
+num_1 <- c(1,3,5,7,9)
+
+num_1 + 1
+num_1 * 2
+num_1 / 2
+num_1 * num_1
+```
+
+**Explanation:** I created a vector called num_1 that contains five numbers. Then, I added 1 to each number, multiplied each number by 2, divided each number by 2, and multiplied each number by itself.
+
+## 2. Create a tibble and print one of the columns
+
+```{r}
+# Create additional vectors
+num_2 <- c(3,5,7,8,9)
+num_3 <- c(5,7,21,43,55)
+
+# Create a tibble
+t_2 <- tibble(num_1,num_2,num_3)
+t_2
+
+# Print one of the columns
+t_2$num_2
+```
+
+**Explanation:** This tibble has 5 rows and 3 columns. I printed the entire tibble and then displayed only the num_2 column.

@@ -1,0 +1,350 @@
+---
+title: "lab hw 5"
+date: today
+format: pdf
+execute:
+  echo: true
+eval: true
+warning: false
+error: false
+cache: true
+tidy: true
+editor: 
+  markdown: 
+  wrap: 72
+---
+
+```{r message = FALSE}
+# Essential libraries
+library(tidyverse)      # For data manipulation
+library(readxl)         # For reading Excel files
+library(here)          # For file path management
+library(dplyr)
+library(tibble)
+library(yardstick)
+library(ggplot2)
+library(tidyr)
+library(sf)
+library(tigris)
+library(stringr)
+library(janitor)       # For cleaning column names
+library(rsample)   
+options(tigris_use_cache = TRUE)
+
+```
+
+```{r}
+# Load the raw data
+labor_raw <- read_excel(
+  here("data", "raw", "labor_action_tracker_data.xlsx")
+)
+
+```
+
+## Data Prep and Cleaning
+
+```{r}
+
+# Look at column names first
+labor_clean <- labor_raw %>%
+  janitor::clean_names() %>%
+  mutate(
+    # Convert dates (explicit conversion even if already dates)
+    start_date = as.Date(start_date),
+    end_date = as.Date(end_date),
+    
+    # Create outcome variable (Strike vs Protest)
+    is_strike = factor(strike_or_protest == "Strike", 
+                      levels = c(FALSE, TRUE),
+                      labels = c("Protest", "Strike")),
+    
+    # Convert numeric variables
+    bargaining_unit_size = as.numeric(bargaining_unit_size),
+    approximate_number_of_participants = as.numeric(approximate_number_of_participants),
+    duration_amount = as.numeric(duration_amount),
+    
+    # Clean up industry - take just the first industry listed
+    industry = str_split_i(industry, ";", 1),
+    
+    # Convert to factors
+    industry = as.factor(industry),
+    state = as.factor(state)
+  ) %>%
+  # Remove rows with missing outcome or key predictors
+  filter(!is.na(strike_or_protest)) %>%
+  filter(!is.na(start_date)) %>%
+  filter(!is.na(end_date))
+
+
+# Look at industry distribution
+cat("Number of unique industries after cleaning:", length(levels(labor_clean$industry)), "\n\n")
+
+
+# Get the range (minimum and maximum dates)
+date_start_range <- range(labor_clean$start_date)
+# Print the result
+print(date_start_range)
+
+labor_clean <- labor_clean %>%
+  mutate(
+    nums = str_extract_all(latitude_longitude, "[-+]?[0-9]*\\.?[0-9]+"),
+    lat  = map_dbl(nums, ~ if (length(.x) >= 1) suppressWarnings(as.numeric(.x[1])) else NA_real_),
+    lon  = map_dbl(nums, ~ if (length(.x) >= 2) suppressWarnings(as.numeric(.x[2])) else NA_real_)
+    ) %>%
+  select(-nums)
+
+locations_long <- labor_clean %>%
+  mutate(
+    row_id = row_number(),
+    # clean trailing semicolons and whitespace
+    city      = str_replace_all(city,      ";+$", ""),
+    state     = str_replace_all(state,     ";+$", ""),
+    zip_code  = str_replace_all(zip_code,  ";+$", ""),
+    # split to list-columns ("" -> NA_character_ for safety)
+    city_list  = ifelse(is.na(city),     NA, city)     |> str_split(";\\s*"),
+    state_list = ifelse(is.na(state),    NA, state)    |> str_split(";\\s*"),
+    zip_list   = ifelse(is.na(zip_code), NA, zip_code) |> str_split(";\\s*")
+  ) %>%
+  # how many pieces do we need per row?
+  mutate(n_pieces = pmax(lengths(city_list), lengths(state_list), lengths(zip_list))) %>%
+  # pad shorter lists with NA so indices align
+  mutate(
+    city_list  = map2(city_list,  n_pieces, ~{v <- .x %||% character(0); length(v) <- .y; v}),
+    state_list = map2(state_list, n_pieces, ~{v <- .x %||% character(0); length(v) <- .y; v}),
+    zip_list   = map2(zip_list,   n_pieces, ~{v <- .x %||% character(0); length(v) <- .y; v})
+  ) %>%
+  # unnest once, using city as the driver, and pull matching state/zip by index
+  unnest_longer(city_list, indices_to = "piece", indices_include = TRUE) %>%
+  mutate(
+    state_piece = map2_chr(state_list, piece, ~ .x[[.y]]),
+    zip_piece   = map2_chr(zip_list,   piece, ~ .x[[.y]])
+  ) %>%
+  # tidy names and whitespace
+  transmute(
+    row_id,
+    city       = str_trim(city_list),
+    state      = str_trim(state_piece),
+    zip_code   = str_trim(zip_piece)
+  ) %>%
+  # keep zip as character to preserve leading zeros
+  mutate(zip_code = na_if(zip_code, "")) %>%
+  # join back any other columns you need from the original table
+  left_join(labor_clean %>% mutate(row_id = row_number()),
+            by = "row_id", relationship = "many-to-one")
+
+labor_clean <- labor_clean %>%
+  mutate(across(c(city, state, zip_code), ~ str_replace_all(., ";+$", "")))
+
+# If they’re characters, coerce safely:
+labor_clean <- labor_clean %>%
+  mutate(
+    lat = suppressWarnings(as.numeric(lat)),
+    lon = suppressWarnings(as.numeric(lon))
+  )
+
+# Keep rows with plausible coordinates for the U.S.
+lat_pts <- labor_clean %>%
+  filter(!is.na(lat), !is.na(lon),
+         between(lat,  17, 73),   # rough bounding box for US + territories
+         between(lon, -180, -60))
+```
+
+## Part 1: Data Exploration (5 points)
+
+-   ***Examine your assigned ZIP-level dataset(s)***
+
+```{r}
+# Load the raw data
+agi_raw <- read.csv(
+  here("data", "raw", "usa_agi.csv")
+)
+
+# Basic overview
+head(agi_raw)
+
+# Focused exploration on key variables
+summary(agi_raw[, c("A00100", "N00200", "A00200")])
+
+# Check structure and missing values
+str(agi_raw)
+colSums(is.na(agi_raw[, c("A00100", "N00200", "A00200")]))
+
+# Check data coverage
+length(unique(agi_raw$zipcode))  # number of ZIP codes
+length(unique(agi_raw$STATE))    # number of states
+
+
+```
+
+In this part, I explored the Statistics of Income (SOI) division's ZIP code data by using function `head()` and `str()`. The dataset contains IRS tax return information by ZIP code and seperated by AGI income class. I focused on three key variables relevant to my research:
+
+-   **A00100** — Adjusted Gross Income (AGI total)
+
+-   **N00200** — Number of returns with salaries and wages
+
+-   **A00200** — Salaries and wages amount
+
+I used function such as summary() to examine this three key variables and checked whether there are missing values.
+
+-   ***Document the variables available***
+
+The dataset includes identifiers, such as `state`, `zipcode`, `agi_stub` and many financial variables, such as AGI, wages, interest, dividends, credits, each with a count variable (`Nxxxx`) and amount variable (`Axxxx`). For this project, I will focus on `A00100`, `N00200`, and `A00200` to represent total income and wage-based earnings at the ZIP level.
+
+-   ***Assess data quality and coverage***
+
+The data comes from the IRS Statistics of Income (SOI) division, which is from administrative tax records. Therefore, the data quality is generally high, since this is a reliable source of the reported income categories and tax variables. And the data covers all U.S. states, but not all the ZIP code in U.S..
+
+-   ***Identify potential joining keys***
+
+The potential joining key*s* are `STATE` and `zipcode`. In order to join this data with the Labor Action Tracker (LAT) for strike analysis, `zipcode` can used as the main joining key, or `STATE` can also be used for joining when ZIP coverage differs.
+
+### Part 2: Data Integration (10 points)
+
+-   Implement the join between LAT and your ZIP or county code-level data
+-   Handle any necessary data cleaning or standardization
+-   Document all decisions about:
+    -   How to handle missing values
+    -   What to do with ZIP codes that don't match
+    -   Any necessary data transformations
+
+```{r}
+#clean data, get total AGI
+usa_agi_clean <- agi_raw %>%
+  select(STATE, zipcode, agi_stub, A00100,N00200,A00200
+) %>%
+  # get total AGI based on Zipcode
+  group_by(zipcode) %>%
+  summarise(total_AGI = sum(A00100, na.rm = TRUE),
+            total_wages = sum(A00200, na.rm = TRUE),
+            total_wage_returns = sum(N00200, na.rm = TRUE)) %>%
+  ungroup()%>%
+  # convert zipcode to charactor
+  mutate(zipcode = str_pad(as.character(zipcode), width = 5, side = "left", pad = "0"))
+
+# check the result
+head(usa_agi_clean)
+
+#left join by zipcode
+locations_long <- locations_long %>%
+  left_join(usa_agi_clean, by = c("zip_code.x" = "zipcode"))
+```
+
+To combine the Labor Action Tracker (LAT) dataset with the IRS SOI ZIP-level income data, I did some data cleaning and standardization steps before joining.
+
+First, I cleaned the data by selecting only the key variables from the raw SOI dataset (`STATE`, `zipcode`, `agi_stub`, `A00100`, `N00200`, and `A00200`). To aggregate it to ZIP code level, I summed total adjusted gross income (AGI), total wages, and the number of wage returns for each ZIP code. This combined the six AGI income level into a single observation per ZIP, offering a concise summary of further LAT dataset analysis.
+
+ZIP codes in the IRS dataset are stored as numeric values, I converted them to five-character strings using zero-padding (`str_pad`) to ensure consistent formatting with the LAT dataset.
+
+I used the `left_join()` on ZIP codes, keeping all records from the LAT dataset and merging available economic data from the SOI data.
+
+***Missing Values:***\
+
+When handling variables (`A00100`, `A00200`, `N00200`), missing values were replaced with zero (`na.rm = TRUE`) .
+
+***Unmatched ZIP Codes:***
+
+When ZIP codes are unmatched, the data remain in the joined dataset with `NA`. This prevents data loss and allows us to assess the unmatched ZIP codes in future analysis.
+
+### Part 3: Quality Assessment (10 points)
+
+-   Evaluate the success of your join
+-   Quantify data coverage and loss
+-   Identify potential issues introduced
+-   Suggest improvements or alternatives
+
+#### Evaluate the success of your join
+
+```{r}
+# Check how many rows got matched AGI data
+matched_rows <- locations_long %>% filter(!is.na(total_AGI))
+unmatched_rows <- locations_long %>% filter(is.na(total_AGI))
+
+# Print summary
+cat("Total rows:", nrow(locations_long), "\n")
+cat("Matched rows:", nrow(matched_rows), "\n")
+cat("Unmatched rows:", nrow(unmatched_rows), "\n")
+cat("Match rate:", round(nrow(matched_rows)/nrow(locations_long)*100, 2), "%\n")
+
+# Calculate coverage rate by state (if available)
+coverage_by_state <- locations_long %>%
+  mutate(matched = if_else(!is.na(total_AGI), 1, 0)) %>%
+  group_by(state.x) %>%
+  summarise(
+    total = n(),
+    matched = sum(matched),
+    coverage_rate = round(100 * matched / total, 2)
+  ) %>%
+  arrange(desc(coverage_rate))
+
+coverage_by_state
+
+# Save processed data
+# Using .rds format to preserve data types 
+saveRDS(locations_long,
+  here("data", "processed", "locations_long.rds"))
+
+```
+
+To assess the success of the join between the Labor Action Tracker (LAT) dataset and the IRS SOI ZIP-level data, I evaluated both the overall and state-level match rates after performing the left join by ZIP code. The overall match rate is **91.42%**.
+
+#### Quantifying Data Coverage and Loss
+
+```         
+Total rows: 5667  Matched rows: 5181  Unmatched rows: 486
+```
+
+Coverage rates vary slightly across states, most of the states have over 90% coverage rate.
+
+#### Potential Issues Introduced
+
+The IRS SOI data reflects tax returns filed in 2023 (Tax Year 2022), while the LAT dataset include labor actions happens at different time or labor actions with long duration. Economic conditions shown in the IRS SOI data may not accurately align with the timing of labor actions and have a reasonable explanation of the labor actions.
+
+#### Suggest improvements or alternatives
+
+We can obtain IRS SOI data from different tax years and align IRS data to the labor action year by tax year. This can ensure consistency in economic context. When there is a economic shock, the IRS SOI data can show it directly and may help our LAT data analysis.
+
+#### 
+
+```{r}
+check_state_match <- function(data, var_col = "total_AGI") {
+  # Error handling
+  if (!"state.x" %in% names(data)) {
+    stop("Error: column 'state.x' not found in data.")
+  }
+  if (!var_col %in% names(data)) {
+    stop(paste("Error: column", agi_col, "not found in data."))
+  }
+  
+  # Identify matched / unmatched rows
+  matched_rows <- data %>% dplyr::filter(!is.na(.data[[var_col]]))
+  unmatched_rows <- data %>% dplyr::filter(is.na(.data[[var_col]]))
+  
+  # Print summary
+  cat("---- Match Summary ----\n")
+  cat("Total rows:", nrow(data), "\n")
+  cat("Matched rows:", nrow(matched_rows), "\n")
+  cat("Unmatched rows:", nrow(unmatched_rows), "\n")
+  cat("Match rate:", round(nrow(matched_rows)/nrow(data)*100, 2), "%\n\n")
+  
+  # Coverage by state
+  coverage_by_state <- data %>%
+    dplyr::mutate(matched = if_else(!is.na(.data[[var_col]]), 1, 0)) %>%
+    dplyr::group_by(state.x) %>%
+    dplyr::summarise(
+      total = dplyr::n(),
+      matched = sum(matched),
+      coverage_rate = round(100 * matched / total, 2)
+    ) %>%
+    dplyr::arrange(desc(coverage_rate))
+  
+  return(coverage_by_state)
+}
+  
+coverage_result <- check_state_match(locations_long, var_col = "total_wages")
+
+# View result
+coverage_result
+
+```
+
+# 
